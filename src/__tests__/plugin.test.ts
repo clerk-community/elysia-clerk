@@ -204,6 +204,31 @@ describe('plugin(options)', () => {
     ]);
   });
 
+  it('appends Clerk Set-Cookie headers without overwriting earlier middleware cookies', async () => {
+    const clerkHeaders = new Headers();
+    clerkHeaders.append('set-cookie', '__session=clerk; Path=/; HttpOnly');
+
+    authenticateRequestMock.mockResolvedValueOnce({
+      headers: clerkHeaders,
+      toAuth: createMockSessionAuth,
+    });
+
+    const app = new Elysia()
+      .onBeforeHandle(({ set }) => {
+        set.headers['set-cookie'] = 'prior=1; Path=/';
+      })
+      .use(clerkPlugin())
+      .get('/', (c) => ({ auth: c.auth() }));
+
+    const response = await app.handle(new Request('http://localhost/'));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.getSetCookie()).toEqual([
+      'prior=1; Path=/',
+      '__session=clerk; Path=/; HttpOnly',
+    ]);
+  });
+
   it('throws on handshake status without a location header', async () => {
     authenticateRequestMock.mockResolvedValueOnce({
       status: 'handshake',
