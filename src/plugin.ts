@@ -52,7 +52,7 @@ export function clerkPlugin(options?: ElysiaClerkOptions) {
     },
   })
     .decorate('clerk', resolvedClerkClient)
-    .resolve(async ({ request }): Promise<ElysiaClerkContext> => {
+    .derive(async ({ request }): Promise<ElysiaClerkContext> => {
       const requestState = await resolvedClerkClient.authenticateRequest(patchRequest(request), {
         ...options,
         ...resolvedClerkOptions,
@@ -79,9 +79,17 @@ export function clerkPlugin(options?: ElysiaClerkOptions) {
       };
     })
     .onBeforeHandle(({ __internal_clerkRequestState, redirect, set }) => {
+      const setCookies = __internal_clerkRequestState.headers.getSetCookie?.() ?? [];
       __internal_clerkRequestState.headers.forEach((value, key) => {
-        set.headers[key] = value;
+        if (key.toLowerCase() !== 'set-cookie') {
+          set.headers[key] = value;
+        }
       });
+      if (setCookies.length === 1) {
+        set.headers['set-cookie'] = setCookies[0];
+      } else if (setCookies.length > 1) {
+        set.headers['set-cookie'] = setCookies;
+      }
 
       const locationHeader = __internal_clerkRequestState.headers.get('location');
       if (locationHeader) {
@@ -92,5 +100,5 @@ export function clerkPlugin(options?: ElysiaClerkOptions) {
         throw new Error('Clerk: Unexpected handshake without redirect');
       }
     })
-    .as('scoped');
+    .as('plugin');
 }
