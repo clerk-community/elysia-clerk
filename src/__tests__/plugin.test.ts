@@ -177,6 +177,95 @@ describe('plugin(options)', () => {
       }),
     );
   });
+
+  it('preserves multiple Set-Cookie headers on handshake redirects', async () => {
+    const handshakeHeaders = new Headers({
+      location: 'https://fapi.example.com/v1/clients/handshake',
+      'x-clerk-auth-status': 'handshake',
+    });
+    handshakeHeaders.append('set-cookie', '__session=abc; Path=/; HttpOnly');
+    handshakeHeaders.append('set-cookie', '__client_uat=123; Path=/');
+
+    authenticateRequestMock.mockResolvedValueOnce({
+      status: 'handshake',
+      headers: handshakeHeaders,
+      toAuth: createMockSessionAuth,
+    });
+
+    const app = new Elysia().use(clerkPlugin()).get('/', (c) => ({ auth: c.auth() }));
+
+    const response = await app.handle(new Request('http://localhost/'));
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get('location')).toBe('https://fapi.example.com/v1/clients/handshake');
+    expect(response.headers.getSetCookie()).toEqual([
+      '__session=abc; Path=/; HttpOnly',
+      '__client_uat=123; Path=/',
+    ]);
+  });
+
+  it('appends Clerk Set-Cookie headers without overwriting earlier middleware cookies', async () => {
+    const clerkHeaders = new Headers();
+    clerkHeaders.append('set-cookie', '__session=clerk; Path=/; HttpOnly');
+
+    authenticateRequestMock.mockResolvedValueOnce({
+      headers: clerkHeaders,
+      toAuth: createMockSessionAuth,
+    });
+
+    const app = new Elysia()
+      .onBeforeHandle(({ set }) => {
+        set.headers['set-cookie'] = 'prior=1; Path=/';
+      })
+      .use(clerkPlugin())
+      .get('/', (c) => ({ auth: c.auth() }));
+
+    const response = await app.handle(new Request('http://localhost/'));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.getSetCookie()).toEqual([
+      'prior=1; Path=/',
+      '__session=clerk; Path=/; HttpOnly',
+    ]);
+  });
+
+  it('throws on handshake status without a location header', async () => {
+    authenticateRequestMock.mockResolvedValueOnce({
+      status: 'handshake',
+      headers: new Headers(),
+      toAuth: createMockSessionAuth,
+    });
+
+    const app = new Elysia().use(clerkPlugin()).get('/', (c) => ({ auth: c.auth() }));
+
+    const response = await app.handle(new Request('http://localhost/'));
+
+    expect(response.status).toBe(500);
+  });
+
+  it('scopes clerkPlugin to its parent plugin without leaking to sibling plugins', async () => {
+    authenticateRequestMock.mockResolvedValueOnce({
+      headers: new Headers(),
+      toAuth: createMockSessionAuth,
+    });
+
+    const protectedRoutes = new Elysia()
+      .use(clerkPlugin())
+      .get('/protected', (c) => ({ userId: c.auth().userId }));
+    const publicRoutes = new Elysia().get('/public', () => ({ ok: true }));
+
+    const app = new Elysia().use(protectedRoutes).use(publicRoutes);
+
+    const publicRes = await app.handle(new Request('http://localhost/public'));
+    expect(publicRes.status).toBe(200);
+    expect(await publicRes.json()).toEqual({ ok: true });
+    expect(authenticateRequestMock).not.toHaveBeenCalled();
+
+    const protectedRes = await app.handle(new Request('http://localhost/protected'));
+    expect(protectedRes.status).toBe(200);
+    expect(await protectedRes.json()).toEqual({ userId: 'user_123' });
+    expect(authenticateRequestMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('clerkClient()', () => {
